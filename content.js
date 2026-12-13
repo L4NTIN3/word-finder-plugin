@@ -1,125 +1,303 @@
-(async () => {
-  const api = typeof browser !== "undefined" ? browser : chrome;
+const POPUP_ID = "de-keyword-alert-host";
+const HIGHLIGHT_CLASS = "de-keyword-highlight";
+const HIGHLIGHT_STYLE_ID = "de-keyword-highlight-style";
+const HIGHLIGHT_KEYWORDS_FILE = "keywords.json";
+const GERMAN_KEYWORDS_FILE = "german_only_keywords.json";
+const INVISIBLE_RE = /[\u00ad\u200b\u200c\u200d\ufeff]/;
+const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEXTAREA", "INPUT", "SELECT", "OPTION", "MARK"]);
 
-  let keywords = [];
-  try {
-    const url = api.runtime.getURL("keywords.json");
-    const response = await fetch(url);
-    const data = await response.json();
-    keywords = (data.keywords || [])
-      .map((w) => w.trim())
-      .filter(Boolean)
-      .sort((a, b) => b.length - a.length);
-  } catch (err) {
-    console.error("keywords.json lataus epäonnistui:", err);
-    return;
+let highlightKeywords = [];
+let highlightRegex = null;
+let germanKeywords = [];
+let dismissed = false;
+let isApplying = false;
+
+function escapeRegex(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function normalizeText(text) {
+  return text.replace(/[\u00ad\u200b\u200c\u200d\ufeff]/g, "");
+}
+
+// Muodostaa normalisoidun merkkijonon ja indeksikartan alkuperäiseen tekstisolmuun,
+// jotta esim. "Deutsch\u00adkenntnisse" värittyy kokonaan oikeasta kohdasta
+function buildNormalizedMap(raw) {
+  let normalized = "";
+  const indexMap = [];
+  for (let i = 0; i < raw.length; i++) {
+    if (!INVISIBLE_RE.test(raw[i])) {
+      normalized += raw[i];
+      indexMap.push(i);
+    }
   }
+  indexMap.push(raw.length);
+  return { normalized, indexMap };
+}
 
-  if (keywords.length === 0) return;
+async function fetchKeywordList(filename) {
+  const url = chrome.runtime.getURL(filename);
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`${filename} lataus epäonnistui: ${response.status}`);
+  }
+  const data = await response.json();
+  const list = Array.isArray(data.keywords) ? data.keywords : [];
+  return [...new Set(list)].sort((a, b) => b.length - a.length);
+}
 
-  const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-  // Käytetään Unicode-kirjainrajoja, jotta ä, ö, ü ja ß toimivat oikein
-  const pattern = keywords.map(escapeRegex).join("|");
-  const regex = new RegExp(`(?<![\\p{L}\\p{N}])(${pattern})(?![\\p{L}\\p{N}])`, "giu");
-
-  const SKIP_TAGS = new Set([
-    "SCRIPT",
-    "STYLE",
-    "NOSCRIPT",
-    "TEXTAREA",
-    "INPUT",
-    "SELECT",
-    "OPTION",
-    "CODE",
-    "PRE"
+async function loadAllKeywords() {
+  const [allList, germanList] = await Promise.all([
+    fetchKeywordList(HIGHLIGHT_KEYWORDS_FILE),
+    fetchKeywordList(GERMAN_KEYWORDS_FILE)
   ]);
 
-  function shouldSkip(node) {
-    const parent = node.parentElement;
-    if (!parent) return true;
-    if (SKIP_TAGS.has(parent.tagName)) return true;
-    if (parent.isContentEditable) return true;
-    if (parent.classList.contains("de-lang-highlight")) return true;
-    return false;
+  highlightKeywords = allList;
+  germanKeywords = germanList;
+
+  if (highlightKeywords.length > 0) {
+    const joined = highlightKeywords.map(escapeRegex).join("|");
+    highlightRegex = new RegExp(`(?<![\\p{L}\\p{N}])(?:${joined})(?![\\p{L}\\p{N}])`, "gu");
+  }
+}
+
+function ensureHighlightStyle(root) {
+  if (root.getElementById && root.getElementById(HIGHLIGHT_STYLE_ID)) return;
+  if (root.querySelector && root.querySelector(`#${HIGHLIGHT_STYLE_ID}`)) return;
+
+  const style = document.createElement("style");
+  style.id = HIGHLIGHT_STYLE_ID;
+  style.textContent = `
+    mark.${HIGHLIGHT_CLASS} {
+      background-color: #fde047;
+      color: #18181b;
+      padding: 0 2px;
+      border-radius: 3px;
+      font: inherit;
+    }
+  `;
+  const target = root === document ? (document.head || document.documentElement) : root;
+  target.appendChild(style);
+}
+
+function shouldSkipTextNode(node) {
+  const parent = node.parentElement;
+  if (!parent) return true;
+  if (parent.id === POPUP_ID || parent.closest(`#${POPUP_ID}`)) return true;
+  if (parent.classList.contains(HIGHLIGHT_CLASS)) return true;
+  if (SKIP_TAGS.has(parent.tagName)) return true;
+  if (parent.isContentEditable) return true;
+  return !node.nodeValue || !node.nodeValue.trim();
+}
+
+function highlightInRoot(root) {
+  if (!highlightRegex) return;
+  ensureHighlightStyle(root === document.body ? document : root);
+
+  const textNodes = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      return shouldSkipTextNode(node) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+    }
+  });
+
+  let current;
+  while ((current = walker.nextNode())) {
+    textNodes.push(current);
   }
 
-  function highlightTextNode(textNode) {
-    const text = textNode.nodeValue;
-    if (!text || !text.trim()) return;
+  for (const node of textNodes) {
+    const raw = node.nodeValue;
+    const { normalized, indexMap } = buildNormalizedMap(raw);
+    highlightRegex.lastIndex = 0;
 
-    regex.lastIndex = 0;
-    if (!regex.test(text)) return;
-
-    regex.lastIndex = 0;
-    const fragment = document.createDocumentFragment();
-    let lastIndex = 0;
+    const ranges = [];
     let match;
+    while ((match = highlightRegex.exec(normalized)) !== null) {
+      const start = indexMap[match.index];
+      const end = indexMap[match.index + match[0].length];
+      ranges.push([start, end]);
+    }
 
-    while ((match = regex.exec(text)) !== null) {
-      if (match.index > lastIndex) {
-        fragment.appendChild(
-          document.createTextNode(text.slice(lastIndex, match.index))
-        );
+    if (ranges.length === 0) continue;
+
+    const fragment = document.createDocumentFragment();
+    let cursor = 0;
+    for (const [start, end] of ranges) {
+      if (start > cursor) {
+        fragment.appendChild(document.createTextNode(raw.slice(cursor, start)));
       }
-
       const mark = document.createElement("mark");
-      mark.className = "de-lang-highlight";
-      mark.textContent = match[0];
+      mark.className = HIGHLIGHT_CLASS;
+      mark.textContent = raw.slice(start, end);
       fragment.appendChild(mark);
-
-      lastIndex = regex.lastIndex;
+      cursor = end;
+    }
+    if (cursor < raw.length) {
+      fragment.appendChild(document.createTextNode(raw.slice(cursor)));
     }
 
-    if (lastIndex < text.length) {
-      fragment.appendChild(document.createTextNode(text.slice(lastIndex)));
-    }
-
-    textNode.parentNode.replaceChild(fragment, textNode);
+    node.parentNode.replaceChild(fragment, node);
   }
 
-  function scanRoot(root) {
-    if (!root) return;
-    if (root.nodeType === Node.TEXT_NODE) {
-      if (!shouldSkip(root)) highlightTextNode(root);
-      return;
+  // Käsittelee myös avoimet Shadow DOM -komponentit (yleisiä XINGissä)
+  const elements = root.querySelectorAll ? root.querySelectorAll("*") : [];
+  for (const el of elements) {
+    if (el.id !== POPUP_ID && el.shadowRoot) {
+      highlightInRoot(el.shadowRoot);
     }
-
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        return shouldSkip(node)
-          ? NodeFilter.FILTER_REJECT
-          : NodeFilter.FILTER_ACCEPT;
-      }
-    });
-
-    const nodes = [];
-    let current;
-    while ((current = walker.nextNode())) {
-      nodes.push(current);
-    }
-    nodes.forEach(highlightTextNode);
   }
+}
 
-  scanRoot(document.body);
-
-  // Seurataan sivulle myöhemmin ilmestyviä ilmoituksia (esim. LinkedIn, StepStone, Indeed)
-  const observer = new MutationObserver((mutations) => {
-    for (const mutation of mutations) {
-      for (const added of mutation.addedNodes) {
-        if (
-          added.nodeType === Node.ELEMENT_NODE &&
-          added.classList.contains("de-lang-highlight")
-        ) {
-          continue;
-        }
-        scanRoot(added);
+function collectVisibleText(root) {
+  const chunks = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement;
+      if (!parent || parent.id === POPUP_ID || parent.closest(`#${POPUP_ID}`)) {
+        return NodeFilter.FILTER_REJECT;
       }
+      const tag = parent.tagName;
+      if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT") {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return node.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
     }
   });
 
-  observer.observe(document.body, {
-    childList: true,
-    subtree: true
+  let current;
+  while ((current = walker.nextNode())) {
+    chunks.push(current.nodeValue);
+  }
+
+  const elements = root.querySelectorAll ? root.querySelectorAll("*") : [];
+  for (const el of elements) {
+    if (el.id !== POPUP_ID && el.shadowRoot) {
+      chunks.push(collectVisibleText(el.shadowRoot));
+    }
+  }
+
+  return normalizeText(chunks.join(" "));
+}
+
+function findGermanMatches(text) {
+  const found = new Set();
+
+  for (const kw of germanKeywords) {
+    const pattern = new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegex(kw)}(?![\\p{L}\\p{N}])`, "u");
+    if (pattern.test(text)) {
+      found.add(kw);
+    }
+  }
+
+  return [...found];
+}
+
+function renderPopup(matches) {
+  if (dismissed || matches.length === 0) return;
+
+  let host = document.getElementById(POPUP_ID);
+  if (!host) {
+    host = document.createElement("div");
+    host.id = POPUP_ID;
+    host.attachShadow({ mode: "open" });
+    document.documentElement.appendChild(host);
+  }
+
+  const preview = matches.slice(0, 5).join(", ");
+  const extra = matches.length > 5 ? ` (+${matches.length - 5})` : "";
+
+  host.shadowRoot.innerHTML = `
+    <style>
+      .box {
+        position: fixed;
+        top: 16px;
+        right: 16px;
+        z-index: 2147483647;
+        max-width: 320px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        background: #18181b;
+        color: #f4f4f5;
+        font: 13px/1.4 system-ui, -apple-system, sans-serif;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+        border: 1px solid #f59e0b;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        font-weight: 600;
+        color: #fbbf24;
+        margin-bottom: 4px;
+      }
+      .close {
+        background: none;
+        border: none;
+        color: #a1a1aa;
+        font-size: 16px;
+        line-height: 1;
+        cursor: pointer;
+        padding: 0 2px;
+      }
+      .close:hover {
+        color: #ffffff;
+      }
+      .matches {
+        color: #e4e4e7;
+        word-break: break-word;
+      }
+    </style>
+    <div class="box" role="status" aria-live="polite">
+      <div class="header">
+        <span>Saksan kielen vaatimus (${matches.length})</span>
+        <button class="close" type="button" aria-label="Sulje">&times;</button>
+      </div>
+      <div class="matches">${preview}${extra}</div>
+    </div>
+  `;
+
+  host.shadowRoot.querySelector(".close").addEventListener("click", () => {
+    dismissed = true;
+    host.remove();
   });
-})();
+}
+
+function scanPage() {
+  if (isApplying || !document.body) return;
+  isApplying = true;
+  try {
+    highlightInRoot(document.body);
+
+    if (!dismissed && germanKeywords.length > 0) {
+      const text = collectVisibleText(document.body);
+      const matches = findGermanMatches(text);
+      if (matches.length > 0) {
+        renderPopup(matches);
+      }
+    }
+  } finally {
+    isApplying = false;
+  }
+}
+
+async function init() {
+  await loadAllKeywords();
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", scanPage, { once: true });
+  } else {
+    scanPage();
+  }
+
+  let timer = null;
+  const observer = new MutationObserver(() => {
+    if (isApplying) return;
+    clearTimeout(timer);
+    timer = setTimeout(scanPage, 400);
+  });
+  observer.observe(document.documentElement, { childList: true, subtree: true });
+}
+
+init().catch((err) => console.error("[Deutsch Keyword Alert]", err));
