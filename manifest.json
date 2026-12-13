@@ -1,0 +1,70 @@
+{
+  "manifest_version": 3,
+  "name": "Saksan kielen korostin",
+  "version": "1.0",
+  "description": "Korostaa työpaikkailmoituksista saksan kielen vaatimuksiin viittaavat sanat.",
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.arbeitsagentur.de/*",
+        "*://*.stepstone.de/*",
+        "*://*.indeed.de/*",
+        "*://*.indeed.com/*",
+        "*://*.xing.com/*",
+        "*://*.linkedin.com/*",
+        "*://*.monster.de/*",
+        "*://*.stellenanzeigen.de/*",
+        "*://*.meinestadt.de/*",
+        "*://*.kimeta.de/*",
+        "*://*.jobrapido.com/*",
+        "*://*.kleinanzeigen.de/*",
+        "*://*.germantechjobs.de/*",
+        "*://*.berlinstartupjobs.com/*",
+        "*://*.englishjobs.de/*",
+        "*://*.arbeitnow.com/*",
+        "*://*.join.com/*",
+        "*://*.absolventa.de/*",
+        "*://*.staufenbiel.de/*",
+        "*://*.interamt.de/*",
+        "*://*.bund.de/*",
+        "*://*.azubiyo.de/*",
+        "*://*.ausbildung.de/*",
+        "*://*.kununu.com/*"
+      ],
+      "js": ["content.js"],
+      "css": ["styles.css"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["keywords.json"],
+      "matches": [
+        "*://*.arbeitsagentur.de/*",
+        "*://*.stepstone.de/*",
+        "*://*.indeed.de/*",
+        "*://*.indeed.com/*",
+        "*://*.xing.com/*",
+        "*://*.linkedin.com/*",
+        "*://*.monster.de/*",
+        "*://*.stellenanzeigen.de/*",
+        "*://*.meinestadt.de/*",
+        "*://*.kimeta.de/*",
+        "*://*.jobrapido.com/*",
+        "*://*.kleinanzeigen.de/*",
+        "*://*.germantechjobs.de/*",
+        "*://*.berlinstartupjobs.com/*",
+        "*://*.englishjobs.de/*",
+        "*://*.arbeitnow.com/*",
+        "*://*.join.com/*",
+        "*://*.absolventa.de/*",
+        "*://*.staufenbiel.de/*",
+        "*://*.interamt.de/*",
+        "*://*.bund.de/*",
+        "*://*.azubiyo.de/*",
+        "*://*.ausbildung.de/*",
+        "*://*.kununu.com/*"
+      ]
+    }
+  ]
+}

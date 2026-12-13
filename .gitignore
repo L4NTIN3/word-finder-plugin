@@ -1,0 +1,10 @@
+# Safari / Xcode -projekti ja käännöstiedostot
+Saksan kielen korostin/
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+build/
+
+# macOS- ja editoritiedostot
+.DS_Store
+.vscode/
